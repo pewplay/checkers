@@ -1,326 +1,810 @@
-// ================================================================
-//  CHECKERS — PewPlay
-//  @bg #2a1a10
-//  @accent #e8553e
-//  8×8, cattura obbligatoria, salti multipli, dame che muovono in tutte
-//  le direzioni. Contro il computer (minimax) o in due.
-// ================================================================
+'use strict';
+/* Checkers by PewPlay — original PewPlay game, revised shell.
+   Kept from the original: 8x8 rules (mandatory captures, chained jumps,
+   men capture forward only, kings step one square any direction, draw
+   after 80 half-moves without a capture), the minimax computer
+   (Easy/Medium/Hard = depth 1/4/7, Easy plays a random move 40% of the
+   time) and the saved keys (checkers:mode/level/stats-N/muted).
+   New: common pp-start/pp-panel shell, play as coral or teal, undo and
+   hint buttons, resign and draw offers, Online in the common lobby.
+   Turn-based: the host validates every move and broadcasts the state;
+   no realtime netcode (no pewplay-net.js, no lag rule) because latency
+   cannot change a checkers move. Rematch swaps colours, so the first
+   move alternates. */
 (function () {
-  'use strict';
-  const { clamp, sfx, store } = PP;
+  var GAME_ID = 'checkers';
+  var LEVELS = ['Easy', 'Medium', 'Hard'];
+  var DEPTH = [1, 4, 7];
 
-  const GAME_ID = 'checkers';
-  const MODES = ['vs Computer', '2 Players'];
-  const LEVELS = ['Easy', 'Medium', 'Hard'];
-  const DEPTH = [1, 4, 7];
-  // pezzi: 1 = rosso (giocatore, in basso), 2 = scuro; +2 = dama (3, 4)
-  const own = (v, p) => v && ((v - 1) % 2) + 1 === p;
-  const isKing = v => v > 2;
-
-  let mode = 0, level = 1;
-  let board, turn, selected, legal, anim, winner, lastMove, aiTimer, history, noCaptureMoves;
-  let geo = { x: 0, y: 0, cell: 60 };
-  let stats = { w: 0, l: 0 };
-
-  function layout() {
-    const top = 66, bottom = 20;
-    const cell = Math.floor(Math.min((PP.W - 20) / 8, (PP.H - top - bottom) / 8));
-    geo = { cell, x: (PP.W - cell * 8) / 2, y: top + (PP.H - top - bottom - cell * 8) / 2 };
-  }
-
+  /*ENGINE-START*/
+  // pieces: 1 = coral (starts at the bottom, moves first), 2 = teal; +2 = king
+  function own(v, p) { return !!v && ((v - 1) % 2) + 1 === p; }
+  function isKing(v) { return v > 2; }
   function newBoard() {
-    const b = Array.from({ length: 8 }, () => Array(8).fill(0));
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) if ((r + c) % 2 === 1) { if (r < 3) b[r][c] = 2; else if (r > 4) b[r][c] = 1; }
+    var b = [];
+    for (var r = 0; r < 8; r++) { b.push([]); for (var c = 0; c < 8; c++) b[r].push((r + c) % 2 === 1 ? (r < 3 ? 2 : r > 4 ? 1 : 0) : 0); }
     return b;
   }
-
-  // ── MOSSE ───────────────────────────────────────
   function dirsFor(v) {
     if (isKing(v)) return [[-1, -1], [-1, 1], [1, -1], [1, 1]];
     return v === 1 ? [[-1, -1], [-1, 1]] : [[1, -1], [1, 1]];
   }
   function jumpsFrom(b, r, c, v, path, captured, out) {
-    let found = false;
-    for (const [dr, dc] of dirsFor(v)) {
-      const mr = r + dr, mc = c + dc, tr = r + dr * 2, tc = c + dc * 2;
+    var found = false;
+    var dirs = dirsFor(v);
+    for (var i = 0; i < dirs.length; i++) {
+      var dr = dirs[i][0], dc = dirs[i][1];
+      var mr = r + dr, mc = c + dc, tr = r + dr * 2, tc = c + dc * 2;
       if (tr < 0 || tr > 7 || tc < 0 || tc > 7) continue;
-      const mid = b[mr][mc];
-      if (!mid || own(mid, ((v - 1) % 2) + 1) || b[tr][tc] || captured.some(([a, bb]) => a === mr && bb === mc)) continue;
+      var mid = b[mr][mc];
+      if (!mid || own(mid, ((v - 1) % 2) + 1) || b[tr][tc]) continue;
+      if (captured.some(function (a) { return a[0] === mr && a[1] === mc; })) continue;
       found = true;
-      // promozione: il salto si ferma
-      const promote = !isKing(v) && ((v === 1 && tr === 0) || (v === 2 && tr === 7));
-      const nb = b; const saved = nb[r][c]; nb[r][c] = 0;
-      const np = path.concat([[tr, tc]]), nc = captured.concat([[mr, mc]]);
+      var promote = !isKing(v) && ((v === 1 && tr === 0) || (v === 2 && tr === 7));
+      var saved = b[r][c]; b[r][c] = 0;
+      var np = path.concat([[tr, tc]]), nc = captured.concat([[mr, mc]]);
       if (promote) out.push({ path: np, caps: nc });
-      else { nb[tr][tc] = v; if (!jumpsFrom(nb, tr, tc, v, np, nc, out)) out.push({ path: np, caps: nc }); nb[tr][tc] = 0; }
-      nb[r][c] = saved;
+      else {
+        b[tr][tc] = v;
+        if (!jumpsFrom(b, tr, tc, v, np, nc, out)) out.push({ path: np, caps: nc });
+        b[tr][tc] = 0;
+      }
+      b[r][c] = saved;
     }
     return found;
   }
   function allMoves(b, p) {
-    const jumps = [], steps = [];
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const v = b[r][c];
+    var jumps = [], steps = [];
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+      var v = b[r][c];
       if (!own(v, p)) continue;
-      const js = [];
+      var js = [];
       jumpsFrom(b, r, c, v, [[r, c]], [], js);
-      jumps.push(...js);
-      if (!jumps.length) for (const [dr, dc] of dirsFor(v)) {
-        const tr = r + dr, tc = c + dc;
-        if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8 && !b[tr][tc]) steps.push({ path: [[r, c], [tr, tc]], caps: [] });
+      jumps = jumps.concat(js);
+      if (!jumps.length) {
+        var dirs = dirsFor(v);
+        for (var i = 0; i < dirs.length; i++) {
+          var tr = r + dirs[i][0], tc = c + dirs[i][1];
+          if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8 && !b[tr][tc]) steps.push({ path: [[r, c], [tr, tc]], caps: [] });
+        }
       }
     }
     return jumps.length ? jumps : steps;
   }
-  function apply(b, m) {
-    const [fr, fc] = m.path[0], [tr, tc] = m.path[m.path.length - 1];
-    let v = b[fr][fc];
+  function applyTo(b, m) {
+    var fr = m.path[0][0], fc = m.path[0][1];
+    var tr = m.path[m.path.length - 1][0], tc = m.path[m.path.length - 1][1];
+    var v = b[fr][fc];
     b[fr][fc] = 0;
-    for (const [r, c] of m.caps) b[r][c] = 0;
+    m.caps.forEach(function (a) { b[a[0]][a[1]] = 0; });
     if (v === 1 && tr === 0) v = 3;
     if (v === 2 && tr === 7) v = 4;
     b[tr][tc] = v;
     return b;
   }
-
-  // ── IA ──────────────────────────────────────────
+  function cloneBoard(b) { return b.map(function (r) { return r.slice(); }); }
+  // evaluation from teal's point of view, weights from the original game
   function evalBoard(b) {
-    let s = 0;
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const v = b[r][c]; if (!v) continue;
-      let val = isKing(v) ? 175 : 100;
-      if (!isKing(v)) val += (v === 2 ? r : 7 - r) * 4;          // avanzare
-      if (c >= 2 && c <= 5 && r >= 2 && r <= 5) val += 6;         // centro
-      if (!isKing(v) && ((v === 2 && r === 0) || (v === 1 && r === 7))) val += 8; // difesa ultima fila
+    var s = 0;
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+      var v = b[r][c]; if (!v) continue;
+      var val = isKing(v) ? 175 : 100;
+      if (!isKing(v)) val += (v === 2 ? r : 7 - r) * 4;
+      if (c >= 2 && c <= 5 && r >= 2 && r <= 5) val += 6;
+      if (!isKing(v) && ((v === 2 && r === 0) || (v === 1 && r === 7))) val += 8;
       s += own(v, 2) ? val : -val;
     }
     return s;
   }
   function minimax(b, depth, alpha, beta, p) {
-    const moves = allMoves(b, p);
+    var moves = allMoves(b, p);
     if (!moves.length) return p === 2 ? -10000 - depth : 10000 + depth;
     if (depth <= 0 && !moves[0].caps.length) return evalBoard(b);
     if (depth <= -4) return evalBoard(b);
-    let best = p === 2 ? -Infinity : Infinity;
-    for (const m of moves) {
-      const nb = apply(b.map(r => r.slice()), m);
-      const v = minimax(nb, depth - 1, alpha, beta, 3 - p);
+    var best = p === 2 ? -Infinity : Infinity;
+    for (var i = 0; i < moves.length; i++) {
+      var v = minimax(applyTo(cloneBoard(b), moves[i]), depth - 1, alpha, beta, 3 - p);
       if (p === 2) { best = Math.max(best, v); alpha = Math.max(alpha, v); }
       else { best = Math.min(best, v); beta = Math.min(beta, v); }
       if (beta <= alpha) break;
     }
     return best;
   }
-  function aiMove() {
-    const moves = PP.shuffle(allMoves(board, 2));
-    if (level === 0 && Math.random() < 0.4) return moves[0];
-    let best = moves[0], bv = -Infinity;
-    for (const m of moves) {
-      const v = minimax(apply(board.map(r => r.slice()), m), DEPTH[level] - 1, -Infinity, Infinity, 1) + Math.random() * 3;
-      if (v > bv) { bv = v; best = m; }
+  function bestMoveFor(b, color, depth) {
+    var moves = allMoves(b, color);
+    if (!moves.length) return null;
+    // shuffle a copy so equal moves vary, like the original
+    moves = moves.slice();
+    for (var i = moves.length - 1; i > 0; i--) { var j = (Math.random() * (i + 1)) | 0; var t = moves[i]; moves[i] = moves[j]; moves[j] = t; }
+    var best = moves[0], bv = color === 2 ? -Infinity : Infinity;
+    for (var k = 0; k < moves.length; k++) {
+      var v = minimax(applyTo(cloneBoard(b), moves[k]), depth - 1, -Infinity, Infinity, 3 - color) + Math.random() * 3;
+      if (color === 2 ? v > bv : v < bv) { bv = v; best = moves[k]; }
     }
     return best;
   }
+  function aiMoveFor(b, color, lvl) {
+    var moves = allMoves(b, color);
+    if (!moves.length) return null;
+    if (lvl === 0 && Math.random() < 0.4) return moves[(Math.random() * moves.length) | 0];
+    return bestMoveFor(b, color, DEPTH[lvl]);
+  }
+  /*ENGINE-END*/
 
-  // ── FLUSSO ──────────────────────────────────────
-  function start() {
-    layout();
-    board = newBoard();
-    turn = 1; selected = null; legal = allMoves(board, 1); anim = null; winner = 0; lastMove = null; aiTimer = 0; history = []; noCaptureMoves = 0;
+  /* ---------- DOM ---------- */
+  var startEl = document.getElementById('start');
+  var stageEl = document.getElementById('stage');
+  var overlayEl = document.getElementById('overlay');
+  var hudEl = document.getElementById('hud');
+  var hudTurn = document.getElementById('hud-turn');
+  var hudCount = document.getElementById('hud-count');
+  var hudNote = document.getElementById('hud-note');
+  var resultEl = document.getElementById('result');
+  var hintEl = document.getElementById('hint');
+  var boardEl = document.getElementById('board');
+  var recordEl = document.getElementById('record');
+  var undoBtn = document.getElementById('btn-undo');
+  var hintBtn = document.getElementById('btn-hint');
+  var drawBtn = document.getElementById('btn-draw');
+  var resignBtn = document.getElementById('btn-resign');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var cells = [];
+  for (var r0 = 0; r0 < 8; r0++) for (var c0 = 0; c0 < 8; c0++) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cell' + ((r0 + c0) % 2 ? ' dark' : '');
+    btn.dataset.r = String(r0); btn.dataset.c = String(c0);
+    boardEl.appendChild(btn);
+    cells.push(btn);
+  }
+  function cellAt(r, c) { return cells[r * 8 + c]; }
+
+  /* ---------- storage (original keys and JSON formats) ---------- */
+  function store(k, v) {
+    try {
+      if (v === undefined) { var s = localStorage.getItem(GAME_ID + ':' + k); return s === null ? null : JSON.parse(s); }
+      localStorage.setItem(GAME_ID + ':' + k, JSON.stringify(v));
+    } catch (e) { return null; }
+  }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+  /* ---------- sound (generated, no files) ---------- */
+  var audio = null, muted = store('muted') === true;
+  function beep(freq, dur, type, vol, slideTo) {
+    if (muted) return;
+    try {
+      if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === 'suspended') audio.resume();
+      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+      o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+      g.gain.setValueAtTime(vol || 0.1, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + dur + 0.02);
+    } catch (e) { /* no audio */ }
+  }
+  var sClick = function () { beep(520, 0.06, 'triangle', 0.06); };
+  var sStep = function () { beep(520, 0.07, 'triangle', 0.1); };
+  var sCap = function () { beep(330, 0.1, 'triangle', 0.13, 220); };
+  var sKing = function () { [660, 880, 1320].forEach(function (f, i) { setTimeout(function () { beep(f, 0.18, 'triangle', 0.1); }, i * 70); }); };
+  var sBad = function () { beep(180, 0.09, 'square', 0.05); };
+  var sWin = function () { [523, 659, 784, 1047].forEach(function (f, i) { setTimeout(function () { beep(f, 0.22, 'triangle', 0.09); }, i * 110); }); };
+  var sLose = function () { beep(330, 0.32, 'triangle', 0.09, 196); };
+  var sDraw = function () { beep(440, 0.16, 'sine', 0.08); };
+
+  /* ---------- state ---------- */
+  var mode = 'cpu';               // cpu | duo | online
+  var level = clamp(store('level') || 0, 0, 2);
+  if (store('level') === null) level = 1;
+  var side = store('side') === 2 ? 2 : 1;   // colour the human plays vs computer
+  var playing = false, paused = false, panelOpen = false, panelKind = '';
+  var S = null;
+  var selected = null, legal = [], history = [], animating = false, hintMove = null;
+  var timers = [], counted = false;
+
+  /* online */
+  var room = null, mySlot = 0, stateSeq = 0, appliedSeq = 0;
+  var againMe = false, againPeer = false;
+  var lastPeerSeen = 0, lastPeerBeat = 0, beatTimer = 0, waitingShown = false, hiddenSince = 0;
+
+  function after(sec, fn) { timers.push({ t: sec, fn: fn }); }
+  function stats() { return store('stats-' + level) || { w: 0, l: 0 }; }
+  // who is coral: slot 0 in duo/online (swaps on rematch), the human or CPU vs computer
+  function coralIs() {
+    if (mode === 'cpu') return side === 1 ? 'you' : 'cpu';
+    return S.coralSlot; // 0 or 1
+  }
+  function myColor() {
+    if (mode === 'cpu') return side;
+    if (mode === 'online') return mySlot === S.coralSlot ? 1 : 2;
+    return S.turn;
+  }
+  function nameOf(color) {
+    if (mode === 'cpu') return color === side ? 'You' : 'Computer';
+    if (mode === 'duo') return (color === 1) === (S.coralSlot === 0) ? 'Player 1' : 'Player 2';
+    return color === myColor() ? 'You' : 'Rival';
+  }
+  function colorName(color) { return color === 1 ? 'Coral ●' : 'Teal ■'; }
+  function flipped() {
+    if (mode === 'cpu') return side === 2;
+    if (mode === 'online') return myColor() === 2;
+    return false;
+  }
+  function resetGame(coralSlot) {
+    S = {
+      board: newBoard(), turn: 1, coralSlot: coralSlot,
+      lastMove: null, noCap: 0, moves: 0, over: false, winner: 0, endReason: ''
+    };
+    selected = null; hintMove = null; history = []; counted = false; timers = [];
+    legal = allMoves(S.board, 1);
+  }
+  function myTurn() {
+    if (!playing || !S || S.over || paused || panelOpen || animating) return false;
+    if (mode === 'duo') return true;
+    return S.turn === myColor();
   }
 
-  function doMove(m) {
-    history.push(board.map(r => r.slice()));
-    const v = board[m.path[0][0]][m.path[0][1]];
-    anim = { m, v, i: 0, t: 0 };
+  /* ---------- rendering ---------- */
+  function coordName(r, c) { return 'abcdefgh'[c] + (8 - r); }
+  function updateUI() {
+    if (!S) return;
+    var flip = flipped();
+    var cnt = function (p) { return S.board.flat().filter(function (v) { return own(v, p); }).length; };
+    var kings = function (p) { return S.board.flat().filter(function (v) { return own(v, p) && isKing(v); }).length; };
+    hudTurn.textContent = S.over ? 'Game over' :
+      (mode === 'duo' ? nameOf(S.turn) + ' · ' : '') + colorName(S.turn) + ' to move';
+    hudCount.textContent = '● ' + cnt(1) + (kings(1) ? ' (★' + kings(1) + ')' : '') +
+      ' — ' + cnt(2) + (kings(2) ? ' (★' + kings(2) + ')' : '') + ' ■';
+    var mustCap = !S.over && legal.length && legal[0].caps.length;
+    hudNote.textContent = mustCap ? 'Capture!' : '';
+    hudNote.classList.toggle('hidden', !mustCap);
+    var can = myTurn();
+    var movable = {};
+    if (can) legal.forEach(function (m) { movable[m.path[0][0] + ',' + m.path[0][1]] = true; });
+    var dests = {}, waypoints = {};
+    if (selected) legal.forEach(function (m) {
+      if (m.path[0][0] === selected[0] && m.path[0][1] === selected[1]) {
+        var t = m.path[m.path.length - 1];
+        dests[t[0] + ',' + t[1]] = m.caps.length > 0;
+        for (var i = 1; i < m.path.length - 1; i++) waypoints[m.path[i][0] + ',' + m.path[i][1]] = true;
+      }
+    });
+    cells.forEach(function (cell) {
+      var r = +cell.dataset.r, c = +cell.dataset.c;
+      var dr = flip ? 7 - r : r, dc = flip ? 7 - c : c;
+      cell.style.order = String(dr * 8 + dc);
+      var v = S.board[r][c];
+      var key = r + ',' + c;
+      cell.classList.toggle('movable', !!movable[key]);
+      cell.classList.toggle('selected', !!selected && selected[0] === r && selected[1] === c);
+      cell.classList.toggle('last', !!S.lastMove && S.lastMove.path.some(function (a) { return a[0] === r && a[1] === c; }));
+      cell.classList.toggle('hint-from', !!hintMove && hintMove.path[0][0] === r && hintMove.path[0][1] === c);
+      cell.classList.toggle('hint-to', !!hintMove && hintMove.path[hintMove.path.length - 1][0] === r && hintMove.path[hintMove.path.length - 1][1] === c);
+      var html = '';
+      if (dc === 0) html += '<span class="coord">' + (8 - r) + '</span>';
+      if (v) {
+        var col = own(v, 1) ? 'coral' : 'teal';
+        html += '<span class="piece ' + col + (isKing(v) ? ' king' : '') + '">' +
+          '<span class="badge">' + (col === 'coral' ? '●' : '■') + '</span>' +
+          (isKing(v) ? '<span class="crown">★</span>' : '') + '</span>';
+      } else if (key in dests) {
+        html += dests[key] ? '<span class="dest-cap">✕</span>' : '<span class="dest"></span>';
+      } else if (waypoints[key]) {
+        html += '<span class="waypoint"></span>';
+      }
+      cell.innerHTML = html;
+      var label = coordName(r, c) + (v ? ', ' + (own(v, 1) ? 'coral' : 'teal') + (isKing(v) ? ' king' : ' piece') : ', empty');
+      if (movable[key]) label += ', can move';
+      if (key in dests) label += dests[key] ? ', capture here' : ', move here';
+      cell.setAttribute('aria-label', label);
+    });
+    undoBtn.disabled = mode === 'online' || S.over || !history.length || animating;
+    hintBtn.disabled = mode === 'online' || !can;
+    drawBtn.classList.toggle('hidden', mode === 'cpu');
+    drawBtn.disabled = S.over || animating || panelOpen;
+    resignBtn.disabled = S.over || animating;
+    hintEl.textContent = hintText();
+    stageEl.setAttribute('aria-label', 'Checkers board. ' + hudTurn.textContent + '. ' + resultEl.textContent);
+  }
+  function hintText() {
+    if (!S || S.over) return '';
+    if (mode === 'cpu') return S.turn === side
+      ? 'Tap a piece, then a highlighted square · Z undo'
+      : 'Computer is thinking…';
+    if (mode === 'duo') return nameOf(S.turn) + ' (' + colorName(S.turn) + '), tap a piece';
+    return S.turn === myColor() ? 'Your move — tap a piece' : 'Waiting for your rival…';
+  }
+
+  /* ---------- moves ---------- */
+  function samePath(a, b) {
+    return a.length === b.length && a.every(function (p, i) { return p[0] === b[i][0] && p[1] === b[i][1]; });
+  }
+  function animateMove(m, done) {
+    if (reduced || !m || m.path.length < 2) { done(); return; }
+    var t = m.path[m.path.length - 1];
+    var cell = cellAt(t[0], t[1]);
+    var piece = cell.querySelector('.piece');
+    if (!piece) { done(); return; }
+    var size = cell.getBoundingClientRect().width;
+    var flip = flipped() ? -1 : 1;
+    var frames = m.path.map(function (p) {
+      return { transform: 'translate(' + (p[1] - t[1]) * size * flip + 'px,' + (p[0] - t[0]) * size * flip + 'px)' };
+    });
+    frames.push({ transform: 'translate(0,0)' });
+    animating = true;
+    var anim = piece.animate(frames, { duration: 240 * (m.path.length - 1), easing: 'ease-in-out' });
+    var finished = false;
+    var finish = function () { if (!finished) { finished = true; animating = false; done(); } };
+    anim.onfinish = finish;
+    setTimeout(finish, 240 * (m.path.length - 1) + 120);
+  }
+  // applies a legal move for the side to move; returns false if illegal
+  function applyMove(m) {
+    if (!S || S.over) return false;
+    var legalMove = legal.filter(function (x) { return samePath(x.path, m.path); })[0];
+    if (!legalMove) return false;
+    m = legalMove;
+    history.push({ board: cloneBoard(S.board), turn: S.turn, noCap: S.noCap, lastMove: S.lastMove, moves: S.moves });
+    var before = S.board[m.path[0][0]][m.path[0][1]];
+    applyTo(S.board, m);
+    var t = m.path[m.path.length - 1];
+    var crowned = !isKing(before) && isKing(S.board[t[0]][t[1]]);
+    S.noCap = m.caps.length ? 0 : S.noCap + 1;
+    S.lastMove = m;
+    S.moves++;
+    selected = null; hintMove = null;
+    var mover = S.turn;
+    S.turn = 3 - S.turn;
+    legal = allMoves(S.board, S.turn);
+    if (m.caps.length) sCap(); else sStep();
+    if (crowned) sKing();
+    var note = nameOf(mover) + ' ' + coordName(m.path[0][0], m.path[0][1]) + (m.caps.length ? ' × ' : ' – ') + coordName(t[0], t[1]) +
+      (m.caps.length > 1 ? ' (' + m.caps.length + ' captures)' : '') + (crowned ? ' · king ★' : '');
+    resultEl.textContent = note;
+    updateUI();
+    animateMove(m, function () {
+      updateUI();
+      if (!legal.length) return endGame(mover, nameOf(S.turn) + ' has no moves left.');
+      if (S.noCap >= 80) return endGame(3, '80 half-moves without a capture.');
+      maybeCpu();
+    });
+    return true;
+  }
+  function maybeCpu() {
+    if (mode !== 'cpu' || !playing || S.over || S.turn === side) return;
+    after(reduced ? 0.15 : 0.45, function () {
+      if (mode !== 'cpu' || !playing || S.over || paused || S.turn === side) return;
+      var m = aiMoveFor(S.board, S.turn, level);
+      if (m) applyMove(m);
+    });
+  }
+  function endGame(winner, reason) {
+    if (S.over) return;
+    S.over = true; S.winner = winner; S.endReason = reason || '';
     selected = null;
-    sfx.tone(m.caps.length ? 330 : 520, 0.07, 'triangle', 0.12);
-  }
-
-  function finishMove() {
-    const { m } = anim;
-    const before = board[m.path[0][0]][m.path[0][1]];
-    apply(board, m);
-    const [tr, tc] = m.path[m.path.length - 1];
-    if (!isKing(before) && isKing(board[tr][tc])) {
-      PP.burst(geo.x + (tc + 0.5) * geo.cell, geo.y + (tr + 0.5) * geo.cell, ['#ffd54a', '#fff'], 24, 220, 4, 0.9, 200);
-      sfx.chord([660, 880, 1320], 0.18, 'triangle', 0.12, 0.05);
+    if (mode === 'cpu' && !counted) {
+      counted = true;
+      var st = stats();
+      if (winner === side) st.w++; else if (winner !== 3) st.l++; else st.d = (st.d || 0) + 1;
+      store('stats-' + level, st);
+      updateRecord();
     }
-    noCaptureMoves = m.caps.length ? 0 : noCaptureMoves + 1;
-    lastMove = m;
-    anim = null;
-    turn = 3 - turn;
-    legal = allMoves(board, turn);
-    if (!legal.length) return end(3 - turn);
-    if (noCaptureMoves >= 80) return end(3);
-    if (mode === 0 && turn === 2) aiTimer = 0.45;
+    var youWon = mode === 'duo' ? null : winner === myColor();
+    if (winner === 3) sDraw(); else if (youWon || mode === 'duo') sWin(); else sLose();
+    updateUI();
+    if (mode === 'online' && room && room.isHost) broadcast();
+    after(0.9, gameOverPanel);
+  }
+  function gameOverPanel() {
+    if (!S || !S.over) return;
+    var title, text;
+    if (S.winner === 3) { title = 'Draw'; text = S.endReason || 'Honours even.'; }
+    else if (mode === 'duo') { title = nameOf(S.winner) + ' wins!'; text = colorName(S.winner) + ' takes the game. ' + S.endReason; }
+    else if (S.winner === myColor()) { title = 'You win!'; text = (mode === 'cpu' ? LEVELS[level] + ' · ' : '') + S.endReason; }
+    else { title = mode === 'cpu' ? 'Computer wins' : 'Rival wins'; text = S.endReason; }
+    if (mode === 'cpu') { var st = stats(); text += '\n' + LEVELS[level] + ': ' + st.w + ' wins · ' + st.l + ' losses' + (st.d ? ' · ' + st.d + ' draws' : ''); }
+    if (mode === 'online') text += '\nPlay again if your rival agrees too — colours swap.';
+    showPanel('Game over', title, text, 'Play again', function () {
+      hidePanel();
+      if (mode === 'online') requestRematch();
+      else startLocal(mode, true);
+    }, 'Main menu', openMenu, 'over');
+  }
+  function humanMove(m) {
+    if (!myTurn()) return;
+    if (mode === 'online') {
+      if (room.isHost) { if (applyMove(m)) broadcast(); }
+      else sendToHost({ k: 'move', path: m.path, moves: S.moves });
+      return;
+    }
+    applyMove(m);
+  }
+  function cellClick(r, c) {
+    if (!myTurn()) return;
+    if (selected) {
+      var m = legal.filter(function (x) {
+        var t = x.path[x.path.length - 1];
+        return x.path[0][0] === selected[0] && x.path[0][1] === selected[1] && t[0] === r && t[1] === c;
+      })[0];
+      if (m) { humanMove(m); return; }
+    }
+    if (legal.some(function (x) { return x.path[0][0] === r && x.path[0][1] === c; })) {
+      selected = [r, c]; hintMove = null; sClick(); updateUI();
+    } else if (own(S.board[r][c], S.turn)) {
+      selected = null; sBad();
+      resultEl.textContent = legal.length && legal[0].caps.length ? 'You must capture!' : 'That piece cannot move.';
+      updateUI();
+    } else if (selected) { selected = null; updateUI(); }
+  }
+  function undo() {
+    if (mode === 'online' || !history.length || animating || S.over) return;
+    var snap = null;
+    do { snap = history.pop(); } while (snap && mode === 'cpu' && snap.turn !== side && history.length);
+    if (!snap) return;
+    S.board = snap.board; S.turn = snap.turn; S.noCap = snap.noCap;
+    S.lastMove = snap.lastMove; S.moves = snap.moves;
+    selected = null; hintMove = null; timers = [];
+    legal = allMoves(S.board, S.turn);
+    resultEl.textContent = 'Move taken back.';
+    sClick(); updateUI(); maybeCpu();
+  }
+  function showHint() {
+    if (!myTurn()) return;
+    hintMove = bestMoveFor(S.board, S.turn, 4);
+    if (hintMove) {
+      selected = hintMove.path[0].slice();
+      var t = hintMove.path[hintMove.path.length - 1];
+      resultEl.textContent = 'Hint: ' + coordName(hintMove.path[0][0], hintMove.path[0][1]) +
+        (hintMove.caps.length ? ' × ' : ' – ') + coordName(t[0], t[1]);
+      sClick();
+    }
+    updateUI();
+  }
+  function resign() {
+    if (!playing || S.over || animating) return;
+    var loser = mode === 'duo' ? S.turn : myColor();
+    if (mode === 'online') {
+      if (room.isHost) { endGame(3 - loser, 'You resigned.'); broadcast(); }
+      else sendToHost({ k: 'resign' });
+      return;
+    }
+    endGame(3 - loser, nameOf(loser) + ' resigned.');
+  }
+  function offerDraw() {
+    if (!playing || S.over || animating || panelOpen) return;
+    if (mode === 'duo') {
+      showPanel('Draw offer', nameOf(S.turn) + ' offers a draw', 'End the game as a draw?', 'Accept draw', function () {
+        hidePanel(); endGame(3, 'Draw agreed.');
+      }, 'Keep playing', hidePanel, 'draw');
+      return;
+    }
+    if (mode !== 'online') return;
+    sendToHost({ k: 'draw' });
+    if (room.isHost) { /* host waits for the guest answer event */ }
+    showPanel('Draw offer', 'Draw offered', 'Waiting for your rival to answer…', 'Waiting…', function () {}, 'Leave match', openMenu, 'draw-wait');
   }
 
-  function end(w) {
-    winner = w;
-    if (mode === 0 && w !== 3) { if (w === 1) stats.w++; else stats.l++; store.set(`stats-${level}`, stats); }
-    if (w === 1 || mode === 1) sfx.win(); else sfx.lose();
-    const title = w === 3 ? 'Draw' : mode === 1 ? `${w === 1 ? 'Red' : 'Dark'} wins!` : w === 1 ? 'You win!' : 'Computer wins';
-    PP.over(title, mode === 0 ? `${LEVELS[level]} · Wins ${stats.w} · Losses ${stats.l}` : 'Good game!');
+  /* ---------- online: host arbitrates ---------- */
+  function sendToHost(msg) {
+    if (!room.sendDirect(msg, { reliable: true })) room.send(msg.k, msg);
   }
-
-  function update(dt) {
-    if (anim) {
-      anim.t += dt * 7;
-      if (anim.t >= 1) {
-        anim.t = 0; anim.i++;
-        const cap = anim.m.caps[anim.i - 1];
-        if (cap) {
-          PP.burst(geo.x + (cap[1] + 0.5) * geo.cell, geo.y + (cap[0] + 0.5) * geo.cell, ['#fff', '#888', '#e8553e'], 16, 180, 3, 0.6, 300);
-          sfx.noise(0.12, 0.2, 2000); PP.shake = 4;
-          board[cap[0]][cap[1]] = 0;
+  function snapshot() {
+    return {
+      seq: ++stateSeq, board: S.board, turn: S.turn, coralSlot: S.coralSlot,
+      lastMove: S.lastMove, noCap: S.noCap, moves: S.moves,
+      over: S.over, winner: S.winner, endReason: S.endReason
+    };
+  }
+  function broadcast() { if (room) room.replaceState(snapshot()); }
+  // Firebase RTDB deletes null and empty arrays/objects and stores arrays
+  // as numeric-keyed objects: normalize everything received in relay
+  // (e.g. lastMove.caps is [] on a quiet move and vanishes in transit).
+  function asArray(v) {
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      var out = [];
+      Object.keys(v).forEach(function (k) { if (/^\d+$/.test(k)) out[+k] = v[k]; });
+      return out;
+    }
+    return [];
+  }
+  function asPairs(v) {
+    return asArray(v).map(function (p) {
+      var a = asArray(p);
+      return [a[0] | 0, a[1] | 0];
+    }).filter(function (p) { return p[0] >= 0 && p[0] < 8 && p[1] >= 0 && p[1] < 8; });
+  }
+  function normalizeSnapshot(snap) {
+    var rows = asArray(snap.board), board = [];
+    for (var r = 0; r < 8; r++) {
+      var row = asArray(rows[r]), out = [];
+      for (var c = 0; c < 8; c++) { var v = row[c] | 0; out.push(v >= 0 && v <= 4 ? v : 0); }
+      board.push(out);
+    }
+    var lm = null;
+    if (snap.lastMove && typeof snap.lastMove === 'object') {
+      var path = asPairs(snap.lastMove.path);
+      if (path.length >= 2) lm = { path: path, caps: asPairs(snap.lastMove.caps) };
+    }
+    return {
+      seq: snap.seq, board: board,
+      turn: snap.turn === 2 ? 2 : 1,
+      coralSlot: snap.coralSlot === 1 ? 1 : 0,
+      lastMove: lm,
+      noCap: Math.max(0, snap.noCap | 0),
+      moves: Math.max(0, snap.moves | 0),
+      over: !!snap.over,
+      winner: snap.winner >= 0 && snap.winner <= 3 ? snap.winner | 0 : 0,
+      endReason: typeof snap.endReason === 'string' ? snap.endReason : ''
+    };
+  }
+  function hostReceive(msg) {
+    if (!room || !room.isHost || !S) return;
+    if (msg.k === 'move') {
+      if (S.turn === myColor() || msg.moves !== S.moves) return; // out of turn / stale
+      var path = asPairs(msg.path);
+      if (path.length >= 2 && applyMove({ path: path })) broadcast();
+    } else if (msg.k === 'resign') {
+      if (!S.over) { endGame(myColor(), 'Your rival resigned.'); broadcast(); }
+    } else if (msg.k === 'draw') {
+      if (!S.over) showPanel('Draw offer', 'Your rival offers a draw', 'End the game as a draw?', 'Accept draw', function () {
+        hidePanel(); endGame(3, 'Draw agreed.'); broadcast();
+      }, 'Keep playing', function () { hidePanel(); sendToHost({ k: 'draw-no' }); }, 'draw');
+    } else if (msg.k === 'draw-ok') {
+      if (!S.over) { endGame(3, 'Draw agreed.'); broadcast(); }
+    } else if (msg.k === 'draw-no') {
+      if (panelKind === 'draw-wait') hidePanel();
+      resultEl.textContent = 'Draw declined.';
+    } else if (msg.k === 'again') { againPeer = true; checkRematch(); }
+  }
+  function guestReceive(msg) {
+    if (!room || room.isHost || !S) return;
+    if (msg.k === 'draw') {
+      if (!S.over) showPanel('Draw offer', 'Your rival offers a draw', 'End the game as a draw?', 'Accept draw', function () {
+        hidePanel(); sendToHost({ k: 'draw-ok' });
+      }, 'Keep playing', function () { hidePanel(); sendToHost({ k: 'draw-no' }); }, 'draw');
+    } else if (msg.k === 'draw-no') {
+      if (panelKind === 'draw-wait') hidePanel();
+      resultEl.textContent = 'Draw declined.';
+    } else if (msg.k === 'again') { againPeer = true; checkRematch(); }
+  }
+  function applySnapshot(snap) {
+    if (!snap || snap.seq <= appliedSeq) return;
+    if (room && room.isHost) { appliedSeq = snap.seq; return; }
+    appliedSeq = snap.seq;
+    snap = normalizeSnapshot(snap);
+    var wasOver = S.over, prevMoves = S.moves;
+    S.board = snap.board; S.turn = snap.turn; S.coralSlot = snap.coralSlot;
+    S.lastMove = snap.lastMove; S.noCap = snap.noCap; S.moves = snap.moves;
+    S.over = snap.over; S.winner = snap.winner; S.endReason = snap.endReason || '';
+    selected = null; hintMove = null;
+    legal = S.over ? [] : allMoves(S.board, S.turn);
+    if (S.moves > prevMoves && S.lastMove) {
+      if (S.lastMove.caps.length) sCap(); else sStep();
+      var t = S.lastMove.path[S.lastMove.path.length - 1];
+      resultEl.textContent = nameOf(3 - S.turn) + ' ' + coordName(S.lastMove.path[0][0], S.lastMove.path[0][1]) +
+        (S.lastMove.caps.length ? ' × ' : ' – ') + coordName(t[0], t[1]);
+    }
+    if (S.moves === 0) resultEl.textContent = '';
+    updateUI();
+    if (S.moves > prevMoves && S.lastMove) animateMove(S.lastMove, updateUI);
+    if (snap.over && !wasOver) {
+      if (panelKind === 'draw-wait') hidePanel();
+      var youWon = snap.winner === myColor();
+      if (snap.winner === 3) sDraw(); else if (youWon) sWin(); else sLose();
+      after(0.9, gameOverPanel);
+    }
+    if (!snap.over && panelOpen && againMe) { hidePanel(); updateUI(); }
+    if (!snap.over) { againMe = false; againPeer = false; }
+  }
+  function requestRematch() {
+    againMe = true;
+    if (room) { if (!room.sendDirect({ k: 'again' }, { reliable: true })) room.send('again', { k: 'again' }); }
+    showPanel('Game over', 'Waiting for your rival', 'Waiting for your rival to accept the rematch…', 'Waiting…', function () {}, 'Leave match', openMenu, 'again-wait');
+    checkRematch();
+  }
+  function checkRematch() {
+    if (!room || !room.isHost || !againMe || !againPeer) return;
+    againMe = false; againPeer = false;
+    hidePanel();
+    resetGame(1 - S.coralSlot);       // colours (and first move) swap
+    resultEl.textContent = '';
+    broadcast();
+    updateUI();
+  }
+  function startOnline(r) {
+    room = r; mode = 'online'; mySlot = r.isHost ? 0 : 1;
+    playing = true; paused = false; againMe = false; againPeer = false;
+    stateSeq = 0; appliedSeq = 0; waitingShown = false;
+    lastPeerSeen = performance.now(); lastPeerBeat = 0; beatTimer = 0;
+    store('mode', 2);
+    startEl.classList.add('hidden');
+    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    hidePanel();
+    resetGame(0);                     // host is coral in the first game
+    resultEl.textContent = '';
+    updateUI();
+    if (r.isHost) broadcast();
+    r.on('state', function (s) { lastPeerSeen = performance.now(); if (s) applySnapshot(s); });
+    r.on('event', function (e) {
+      if (e.mine) return;
+      lastPeerSeen = performance.now();
+      var msg = e.d || {}; msg.k = msg.k || e.type;
+      if (r.isHost) hostReceive(msg); else guestReceive(msg);
+    });
+    r.on('direct-message', function (msg) {
+      lastPeerSeen = performance.now();
+      if (r.isHost) hostReceive(msg); else guestReceive(msg);
+    });
+    r.on('players-data', function (all) {
+      Object.keys(all || {}).forEach(function (uid) {
+        if (uid !== r.uid && all[uid] && all[uid].t && all[uid].t !== lastPeerBeat) {
+          lastPeerBeat = all[uid].t; lastPeerSeen = performance.now();
         }
-        if (anim.i >= anim.m.path.length - 1) finishMove();
-      }
-    } else if (!winner && mode === 0 && turn === 2) {
-      aiTimer -= dt;
-      if (aiTimer <= 0) doMove(aiMove());
+      });
+    });
+    r.on('player-left', function () { leftAlone('Your rival left the game.'); });
+    r.on('closed', function (ev) { if (ev && ev.reason !== 'left') leftAlone('The game was closed.'); });
+  }
+  function leftAlone(text) {
+    if (!playing || mode !== 'online') return;
+    showPanel('Online', text, text, 'Main menu', openMenu, 'Main menu', openMenu, 'left');
+  }
+  function leaveOnline() {
+    if (room) { var r = room; room = null; try { r.leave(); } catch (e) {} }
+  }
+
+  /* ---------- screens ---------- */
+  var primaryFn = null, secondaryFn = null;
+  function showPanel(eyebrow, title, text, primary, pf, secondary, sf, kind) {
+    document.getElementById('ov-title').textContent = eyebrow;
+    document.getElementById('ov-name').textContent = title;
+    document.getElementById('ov-text').textContent = text;
+    var p = document.getElementById('ov-primary'), s = document.getElementById('ov-secondary');
+    p.textContent = primary; s.textContent = secondary;
+    primaryFn = pf; secondaryFn = sf; panelKind = kind || '';
+    overlayEl.classList.remove('hidden'); panelOpen = true;
+    p.focus();
+  }
+  function hidePanel() { overlayEl.classList.add('hidden'); panelOpen = false; panelKind = ''; paused = false; }
+  document.getElementById('ov-primary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (primaryFn) primaryFn(); });
+  document.getElementById('ov-secondary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (secondaryFn) secondaryFn(); });
+
+  function startLocal(m, rematch) {
+    leaveOnline();
+    var coralSlot = rematch && S ? 1 - S.coralSlot : 0;
+    mode = m; playing = true; paused = false;
+    store('mode', m === 'cpu' ? 0 : 1);
+    startEl.classList.add('hidden');
+    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    hidePanel();
+    resetGame(coralSlot);
+    resultEl.textContent = '';
+    updateUI();
+    maybeCpu();
+  }
+  function openMenu() {
+    leaveOnline();
+    playing = false; paused = false; timers = [];
+    hidePanel();
+    stageEl.classList.add('hidden'); hudEl.classList.add('hidden');
+    startEl.classList.remove('hidden');
+    updateRecord();
+  }
+  function updateRecord() {
+    var st = stats();
+    recordEl.textContent = (st.w + st.l + (st.d || 0))
+      ? 'Against the computer (' + LEVELS[level] + '): ' + st.w + ' wins · ' + st.l + ' losses' + (st.d ? ' · ' + st.d + ' draws' : '')
+      : '';
+  }
+  function pauseGame() {
+    if (!playing || panelOpen || (S && S.over)) return;
+    if (mode === 'online') {
+      showPanel('Paused', 'Checkers', 'Online games keep going — your rival can still move.', 'Resume', hidePanel, 'Leave game', openMenu, 'pause');
+    } else {
+      paused = true;
+      showPanel('Paused', 'Checkers', hudTurn.textContent + ' · ' + hudCount.textContent,
+        'Resume', hidePanel, 'Main menu', openMenu, 'pause');
     }
   }
 
-  // ── DISEGNO ─────────────────────────────────────
-  function piece(ctx, x, y, r, v, lift = 0) {
-    const red = own(v, 1);
-    ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x, y + r * 0.22 + lift, r, r * 0.95, 0, 0, 7); ctx.fill();
-    y -= lift;
-    ctx.fillStyle = red ? '#9e2416' : '#141414';
-    ctx.beginPath(); ctx.arc(x, y + r * 0.12, r, 0, 7); ctx.fill();
-    const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.35, r * 0.1, x, y, r);
-    g.addColorStop(0, red ? '#ff7a5c' : '#5a5a5a'); g.addColorStop(1, red ? '#d1361f' : '#222');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
-    ctx.strokeStyle = red ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.12)'; ctx.lineWidth = r * 0.08;
-    ctx.beginPath(); ctx.arc(x, y, r * 0.7, 0, 7); ctx.stroke();
-    if (isKing(v)) {
-      ctx.fillStyle = '#ffd54a';
-      const w = r * 0.9, h = r * 0.5, by = y + h * 0.4;
-      ctx.beginPath(); ctx.moveTo(x - w / 2, by); ctx.lineTo(x - w / 2, by - h); ctx.lineTo(x - w / 4, by - h * 0.45); ctx.lineTo(x, by - h * 1.1); ctx.lineTo(x + w / 4, by - h * 0.45); ctx.lineTo(x + w / 2, by - h); ctx.lineTo(x + w / 2, by); ctx.closePath(); ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  function draw(ctx, W, H) {
-    layout();
-    const bg = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, Math.max(W, H) * 0.7);
-    bg.addColorStop(0, '#4a2e1c'); bg.addColorStop(1, '#1e120a');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-    const { x, y, cell } = geo;
-    // cornice
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 10;
-    PP.rr(x - cell * 0.25, y - cell * 0.25, cell * 8.5, cell * 8.5, cell * 0.2); ctx.fillStyle = '#5b3820'; ctx.fill(); ctx.restore();
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      ctx.fillStyle = (r + c) % 2 ? '#7a4a2a' : '#e9cfa3';
-      ctx.fillRect(x + c * cell, y + r * cell, cell, cell);
-    }
-    if (!board) return;
-    if (lastMove && PP.state !== 'menu') for (const [r, c] of [lastMove.path[0], lastMove.path[lastMove.path.length - 1]]) { ctx.fillStyle = 'rgba(255,213,74,.22)'; ctx.fillRect(x + c * cell, y + r * cell, cell, cell); }
-
-    const humanTurn = PP.state === 'playing' && !anim && !winner && (mode === 1 || turn === 1);
-    // pezzi che possono muovere
-    const movable = new Set(humanTurn ? legal.map(m => m.path[0].join()) : []);
-    if (humanTurn && legal[0] && legal[0].caps.length) for (const k of movable) { const [r, c] = k.split(',').map(Number); ctx.strokeStyle = 'rgba(255,213,74,.9)'; ctx.lineWidth = 3; ctx.strokeRect(x + c * cell + 2, y + r * cell + 2, cell - 4, cell - 4); }
-    if (selected) {
-      ctx.fillStyle = 'rgba(80,200,255,.28)'; ctx.fillRect(x + selected[1] * cell, y + selected[0] * cell, cell, cell);
-      for (const m of legal) if (m.path[0][0] === selected[0] && m.path[0][1] === selected[1]) {
-        const [tr, tc] = m.path[m.path.length - 1];
-        PP.circle(x + (tc + 0.5) * cell, y + (tr + 0.5) * cell, cell * 0.16, 'rgba(80,200,255,.85)');
-      }
-    }
-    const rad = cell * 0.38;
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const v = board[r][c];
-      if (!v) continue;
-      if (anim && anim.m.path[0][0] === r && anim.m.path[0][1] === c) continue;
-      const sel = selected && selected[0] === r && selected[1] === c;
-      piece(ctx, x + (c + 0.5) * cell, y + (r + 0.5) * cell, rad, v, sel ? cell * 0.08 : 0);
-    }
-    if (anim) {
-      const a = anim.m.path[anim.i], b = anim.m.path[Math.min(anim.i + 1, anim.m.path.length - 1)];
-      const t = PP.easeInOut(Math.min(1, anim.t));
-      const px = x + (PP.lerp(a[1], b[1], t) + 0.5) * cell, py = y + (PP.lerp(a[0], b[0], t) + 0.5) * cell;
-      piece(ctx, px, py, rad, anim.v, Math.sin(t * Math.PI) * cell * (anim.m.caps.length ? 0.35 : 0.12));
-    }
-    PP.drawFx();
-
-    if (PP.state !== 'menu') {
-      const cnt = p => board.flat().filter(v => own(v, p)).length;
-      const name = p => (mode === 1 ? (p === 1 ? 'Red' : 'Dark') : p === 1 ? 'You' : 'Computer');
-      PP.circle(22, 32, 9, turn === 1 ? '#e8553e' : '#333');
-      const status = winner ? 'Game over' : mode === 0 ? (turn === 1 ? 'Your turn' : 'Computer is thinking…') : `${name(turn)}'s turn`;
-      PP.text(status, 38, 33, 17, '#fff', 'left', 800);
-      PP.text(`${name(1)} ${cnt(1)} · ${name(2)} ${cnt(2)}${legal && legal[0] && legal[0].caps.length && !winner ? ' · capture!' : ''}`, 16, 56, 12, 'rgba(255,255,255,.65)', 'left', 600);
-    }
-  }
-
-  // ── INPUT ───────────────────────────────────────
-  function cellAt(p) {
-    const c = Math.floor((p.x - geo.x) / geo.cell), r = Math.floor((p.y - geo.y) / geo.cell);
-    return r >= 0 && r < 8 && c >= 0 && c < 8 ? [r, c] : null;
-  }
-  function pointerDown(p) {
-    if (anim || winner || (mode === 0 && turn === 2)) return;
-    const rc = cellAt(p);
-    if (!rc) { selected = null; return; }
-    const [r, c] = rc;
-    if (selected) {
-      const m = legal.find(m => m.path[0][0] === selected[0] && m.path[0][1] === selected[1] && m.path[m.path.length - 1][0] === r && m.path[m.path.length - 1][1] === c);
-      if (m) { doMove(m); return; }
-    }
-    if (legal.some(m => m.path[0][0] === r && m.path[0][1] === c)) { selected = [r, c]; sfx.click(); }
-    else if (own(board[r][c], turn)) { selected = null; sfx.tone(180, 0.08, 'square', 0.06); PP.floatText(legal[0] && legal[0].caps.length ? 'You must capture!' : 'No moves', p.x, p.y - 20, '#ffd54a', 15); }
-    else selected = null;
-  }
-  function keyDown(code) {
-    if ((code === 'KeyZ' || code === 'Backspace') && history.length && !anim && !winner) {
-      // annulla: in modalità computer torna indietro di due mezze mosse
-      const steps = mode === 0 ? 2 : 1;
-      for (let i = 0; i < steps && history.length; i++) board = history.pop();
-      turn = mode === 0 ? 1 : 3 - turn; legal = allMoves(board, turn); selected = null; lastMove = null; aiTimer = 0;
-      sfx.tone(420, 0.08, 'sine', 0.1, 300);
-    }
-  }
-
-  function demo(n) {
-    const boards = {
-      1: ['.2.2.2.2', '2.2.2.2.', '.2...2.2', '..2.....', '.1.1....', '1...1.1.', '.1.1.1.1', '1.1.1.1.'],
-      2: ['.......2', '..2.....', '...2.4..', '........', '.1...1..', '..3.....', '.1......', '........'],
-      3: ['.2.2...2', '2.2.....', '...2.2..', '..1.....', '...1.1..', '1.....1.', '.1.1.1.1', '1.1.1...'],
-    }[n];
-    board = boards.map(row => [...row].map(ch => ch === '.' ? 0 : +ch));
-    turn = 1; legal = allMoves(board, 1); anim = null; winner = 0; lastMove = null;
-    if (n === 1) selected = [4, 3];
-    if (n === 3) { const m = legal.find(m => m.caps.length) || legal[0]; selected = m.path[0]; }
-    if (n === 2) { selected = [5, 2]; lastMove = { path: [[6, 1], [5, 2]], caps: [] }; PP.burst(geo.x + 2.5 * geo.cell, geo.y + 5.5 * geo.cell, ['#ffd54a', '#fff'], 22, 140, 4, 2, 0); }
-  }
-
-  function icon(c, S) {
-    c.fillStyle = '#3a2414'; c.fillRect(0, 0, S, S);
-    const cell = S * 0.15, x0 = S / 2 - cell * 2, y0 = S / 2 - cell * 2;
-    for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) { c.fillStyle = (r + k) % 2 ? '#7a4a2a' : '#e9cfa3'; c.fillRect(x0 + k * cell, y0 + r * cell, cell, cell); }
-    const draw1 = (cx, cy, v) => piece(c, cx, cy, cell * 0.4, v, 0);
-    draw1(x0 + 1.5 * cell, y0 + 0.5 * cell, 2);
-    draw1(x0 + 0.5 * cell, y0 + 3.5 * cell, 1);
-    draw1(x0 + 2.5 * cell, y0 + 1.5 * cell, 3);
-    draw1(x0 + 3.5 * cell, y0 + 2.5 * cell, 2);
-  }
-
-  PP.run({
-    id: GAME_ID,
-    title: 'Checkers',
-    intro: 'Jump over your opponent\'s pieces and capture them all.\nCaptures are mandatory. Reach the far side to crown a king.',
-    bestText: () => (mode === 0 ? `${LEVELS[level]}: ${stats.w} wins · ${stats.l} losses` : ''),
-    choices: () => [
-      { label: 'Opponent', options: MODES, value: mode, onChange: i => { mode = i; store.set('mode', i); PP.showMain(); } },
-      ...(mode === 0 ? [{ label: 'Difficulty', options: LEVELS, value: level, onChange: i => { level = i; store.set('level', i); stats = store.get(`stats-${level}`, { w: 0, l: 0 }); PP.showMain(); } }] : []),
-    ],
-    pauseText: () => (mode === 0 ? `${LEVELS[level]} difficulty` : 'Two players'),
-    init() { mode = store.get('mode', 0); level = store.get('level', 1); stats = store.get(`stats-${level}`, { w: 0, l: 0 }); board = newBoard(); },
-    start, update, draw, pointerDown, keyDown, demo, icon,
-    resize: layout,
+  /* ---------- input ---------- */
+  cells.forEach(function (cell) {
+    cell.addEventListener('click', function () { cellClick(+cell.dataset.r, +cell.dataset.c); });
   });
+  undoBtn.addEventListener('click', function (e) { e.currentTarget.blur(); undo(); });
+  hintBtn.addEventListener('click', function (e) { e.currentTarget.blur(); showHint(); });
+  drawBtn.addEventListener('click', function (e) { e.currentTarget.blur(); offerDraw(); });
+  resignBtn.addEventListener('click', function (e) { e.currentTarget.blur(); resign(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
+      if (panelOpen && panelKind === 'pause') { hidePanel(); e.preventDefault(); return; }
+      if (playing && !panelOpen) { pauseGame(); e.preventDefault(); }
+      return;
+    }
+    if ((e.key.toLowerCase() === 'z' || e.key === 'Backspace') && playing && !panelOpen) {
+      e.preventDefault(); undo(); return;
+    }
+    if (e.key.toLowerCase() === 'h' && playing && !panelOpen) { showHint(); return; }
+    var arrows = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+    if (e.key in arrows && playing && !panelOpen) {
+      var cur = cells.indexOf(document.activeElement);
+      if (cur >= 0) {
+        var r = +cells[cur].dataset.r, c = +cells[cur].dataset.c;
+        var flip = flipped() ? -1 : 1;
+        var nr = clamp(r + arrows[e.key][0] * flip, 0, 7);
+        var nc = clamp(c + arrows[e.key][1] * flip, 0, 7);
+        cellAt(nr, nc).focus();
+        e.preventDefault();
+      }
+    }
+  });
+
+  function segGroup(selector, attr, current, apply) {
+    document.querySelectorAll(selector).forEach(function (b) {
+      var val = +b.dataset[attr];
+      b.setAttribute('aria-pressed', String(val === current));
+      b.classList.toggle('on', val === current);
+      b.addEventListener('click', function () {
+        apply(val); sClick();
+        document.querySelectorAll(selector).forEach(function (x) {
+          var xv = +x.dataset[attr];
+          x.classList.toggle('on', xv === val);
+          x.setAttribute('aria-pressed', String(xv === val));
+        });
+        b.blur();
+      });
+    });
+  }
+  segGroup('.seg-btn.lvl', 'level', level, function (v) { level = v; store('level', v); updateRecord(); });
+  segGroup('.seg-btn.side', 'side', side, function (v) { side = v; store('side', v); });
+  document.getElementById('btn-cpu').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('cpu'); });
+  document.getElementById('btn-duo').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('duo'); });
+  document.getElementById('btn-online').addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    if (!window.PewPlayLobby) return;
+    window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Checkers', onReady: startOnline, onCancel: openMenu });
+  });
+  document.getElementById('btn-pause').addEventListener('click', function (e) { e.currentTarget.blur(); pauseGame(); });
+  var soundBtn = document.getElementById('btn-sound');
+  function syncSound() { soundBtn.setAttribute('aria-pressed', String(!muted)); soundBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on'); }
+  soundBtn.addEventListener('click', function (e) { e.currentTarget.blur(); muted = !muted; store('muted', muted); syncSound(); if (!muted) sClick(); });
+  syncSound(); updateRecord();
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      hiddenSince = performance.now();
+      if (playing && mode !== 'online' && !panelOpen && !(S && S.over)) pauseGame();
+    } else hiddenSince = 0;
+  });
+  window.addEventListener('pagehide', leaveOnline);
+
+  /* ---------- main loop (timers + online heartbeat) ---------- */
+  var last = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (playing && (!paused || mode === 'online')) {
+      for (var i = timers.length - 1; i >= 0; i--) {
+        timers[i].t -= dt;
+        if (timers[i].t <= 0) { var fn = timers[i].fn; timers.splice(i, 1); fn(); }
+      }
+    }
+    if (mode === 'online' && room && playing) {
+      beatTimer -= dt;
+      if (beatTimer <= 0) { beatTimer = 2; try { room.setMine({ t: Date.now() }); } catch (e) {} }
+      var silent = (now - lastPeerSeen) / 1000;
+      if (silent > 30 && S && !S.over) { leftAlone('Your rival lost the connection or closed the game.'); lastPeerSeen = now; }
+      else if (silent > 9 && !panelOpen && S && !S.over && !waitingShown) {
+        waitingShown = true;
+        showPanel('Online', 'Waiting…', 'Waiting for your rival…', 'Keep waiting', hidePanel, 'Leave game', openMenu, 'waiting');
+      }
+      if (silent <= 9) waitingShown = false;
+      if (hiddenSince && now - hiddenSince > 15000) openMenu();
+    }
+  }
+  resetGame(0);
+  playing = false;
+  requestAnimationFrame(frame);
 })();

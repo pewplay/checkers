@@ -497,11 +497,54 @@
     };
   }
   function broadcast() { if (room) room.replaceState(snapshot()); }
+  // Firebase RTDB deletes null and empty arrays/objects and stores arrays
+  // as numeric-keyed objects: normalize everything received in relay
+  // (e.g. lastMove.caps is [] on a quiet move and vanishes in transit).
+  function asArray(v) {
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      var out = [];
+      Object.keys(v).forEach(function (k) { if (/^\d+$/.test(k)) out[+k] = v[k]; });
+      return out;
+    }
+    return [];
+  }
+  function asPairs(v) {
+    return asArray(v).map(function (p) {
+      var a = asArray(p);
+      return [a[0] | 0, a[1] | 0];
+    }).filter(function (p) { return p[0] >= 0 && p[0] < 8 && p[1] >= 0 && p[1] < 8; });
+  }
+  function normalizeSnapshot(snap) {
+    var rows = asArray(snap.board), board = [];
+    for (var r = 0; r < 8; r++) {
+      var row = asArray(rows[r]), out = [];
+      for (var c = 0; c < 8; c++) { var v = row[c] | 0; out.push(v >= 0 && v <= 4 ? v : 0); }
+      board.push(out);
+    }
+    var lm = null;
+    if (snap.lastMove && typeof snap.lastMove === 'object') {
+      var path = asPairs(snap.lastMove.path);
+      if (path.length >= 2) lm = { path: path, caps: asPairs(snap.lastMove.caps) };
+    }
+    return {
+      seq: snap.seq, board: board,
+      turn: snap.turn === 2 ? 2 : 1,
+      coralSlot: snap.coralSlot === 1 ? 1 : 0,
+      lastMove: lm,
+      noCap: Math.max(0, snap.noCap | 0),
+      moves: Math.max(0, snap.moves | 0),
+      over: !!snap.over,
+      winner: snap.winner >= 0 && snap.winner <= 3 ? snap.winner | 0 : 0,
+      endReason: typeof snap.endReason === 'string' ? snap.endReason : ''
+    };
+  }
   function hostReceive(msg) {
     if (!room || !room.isHost || !S) return;
     if (msg.k === 'move') {
       if (S.turn === myColor() || msg.moves !== S.moves) return; // out of turn / stale
-      if (applyMove({ path: msg.path })) broadcast();
+      var path = asPairs(msg.path);
+      if (path.length >= 2 && applyMove({ path: path })) broadcast();
     } else if (msg.k === 'resign') {
       if (!S.over) { endGame(myColor(), 'Your rival resigned.'); broadcast(); }
     } else if (msg.k === 'draw') {
@@ -530,6 +573,7 @@
     if (!snap || snap.seq <= appliedSeq) return;
     if (room && room.isHost) { appliedSeq = snap.seq; return; }
     appliedSeq = snap.seq;
+    snap = normalizeSnapshot(snap);
     var wasOver = S.over, prevMoves = S.moves;
     S.board = snap.board; S.turn = snap.turn; S.coralSlot = snap.coralSlot;
     S.lastMove = snap.lastMove; S.noCap = snap.noCap; S.moves = snap.moves;

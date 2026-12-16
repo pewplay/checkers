@@ -10,7 +10,12 @@
    Turn-based: the host validates every move and broadcasts the state;
    no realtime netcode (no pewplay-net.js, no lag rule) because latency
    cannot change a checkers move. Rematch swaps colours, so the first
-   move alternates. */
+   move alternates.
+   Shell: warm café-table look (cream, walnut, coral vs teal), zero bars:
+   mode top-left, big piece-count scoreboard top-centre, red fullscreen
+   + pause/sound top-right (also in the menu), mini ping bottom-left
+   (online only, ping/pong probes older clients simply ignore).
+   Pieces are tapped directly: no touch buttons. */
 (function () {
   var GAME_ID = 'checkers';
   var LEVELS = ['Easy', 'Medium', 'Hard'];
@@ -135,7 +140,13 @@
   var startEl = document.getElementById('start');
   var stageEl = document.getElementById('stage');
   var overlayEl = document.getElementById('overlay');
-  var hudEl = document.getElementById('hud');
+  var hudModeEl = document.getElementById('hud-mode');
+  var hudModeName = document.getElementById('hud-mode-name');
+  var hudModeSub = document.getElementById('hud-mode-sub');
+  var scoreEl = document.getElementById('scoreboard');
+  var pingEl = document.getElementById('ping');
+  var pingMs = document.getElementById('ping-ms');
+  var btnFs = document.getElementById('btn-fullscreen');
   var hudTurn = document.getElementById('hud-turn');
   var hudCount = document.getElementById('hud-count');
   var hudNote = document.getElementById('hud-note');
@@ -259,6 +270,22 @@
     var mustCap = !S.over && legal.length && legal[0].caps.length;
     hudNote.textContent = mustCap ? 'Capture!' : '';
     hudNote.classList.toggle('hidden', !mustCap);
+    hudModeName.textContent = mode === 'cpu' ? 'vs Computer' : mode === 'duo' ? '2 players' : 'Online';
+    hudModeSub.textContent = mode === 'cpu' ? LEVELS[level] + ' · you are ' + colorName(side)
+      : mode === 'duo' ? 'Coral vs teal · one device'
+      : 'You are ' + colorName(myColor()) + ' · captures mandatory';
+    [1, 2].forEach(function (col) {
+      var nm = col === 1 ? 'coral' : 'teal';
+      document.getElementById('sb-name-' + nm).textContent = nameOf(col) + ' · ' + (col === 1 ? 'Coral ●' : 'Teal ■');
+      document.getElementById('sb-count-' + nm).textContent = cnt(col);
+      document.getElementById('sb-kings-' + nm).textContent = kings(col)
+        ? '★ ' + kings(col) + (kings(col) === 1 ? ' king' : ' kings') : 'pieces left';
+      document.getElementById('sb-side-' + nm).classList.toggle('turn', !S.over && S.turn === col);
+      var took = 12 - cnt(3 - col), discs = '';
+      for (var d = 0; d < took; d++) discs += '<span class="tdisc ' + (col === 1 ? 'teal' : 'coral') + '">' + (col === 1 ? '■' : '●') + '</span>';
+      document.getElementById('tray-' + nm).innerHTML = discs;
+    });
+    updatePing();
     var can = myTurn();
     var movable = {};
     if (can) legal.forEach(function (m) { movable[m.path[0][0] + ',' + m.path[0][1]] = true; });
@@ -485,6 +512,27 @@
     showPanel('Draw offer', 'Draw offered', 'Waiting for your rival to answer…', 'Waiting…', function () {}, 'Leave match', openMenu, 'draw-wait');
   }
 
+  /* ---------- mini ping (online only) ---------- */
+  var pingRtt = null, pingTimer = null;
+  function updatePing() {
+    var show = playing && mode === 'online' && pingRtt != null;
+    pingEl.classList.toggle('hidden', !show);
+    if (show) {
+      var ms = Math.round(pingRtt);
+      pingMs.textContent = ms + ' ms';
+      pingEl.className = ms <= 150 ? '' : ms <= 400 ? 'warn' : 'bad';
+    }
+  }
+  function pingProbe() { if (room) sendToHost({ k: 'ping', t: performance.now() }); }
+  function pingReceive(msg) {
+    if (msg.k === 'ping') { sendToHost({ k: 'pong', t: msg.t }); return true; }
+    if (msg.k === 'pong') {
+      if (msg.t) { var r = performance.now() - msg.t; pingRtt = pingRtt == null ? r : pingRtt + (r - pingRtt) * 0.4; updatePing(); }
+      return true;
+    }
+    return false;
+  }
+
   /* ---------- online: host arbitrates ---------- */
   function sendToHost(msg) {
     if (!room.sendDirect(msg, { reliable: true })) room.send(msg.k, msg);
@@ -541,6 +589,7 @@
   }
   function hostReceive(msg) {
     if (!room || !room.isHost || !S) return;
+    if (pingReceive(msg)) return;
     if (msg.k === 'move') {
       if (S.turn === myColor() || msg.moves !== S.moves) return; // out of turn / stale
       var path = asPairs(msg.path);
@@ -560,6 +609,7 @@
   }
   function guestReceive(msg) {
     if (!room || room.isHost || !S) return;
+    if (pingReceive(msg)) return;
     if (msg.k === 'draw') {
       if (!S.over) showPanel('Draw offer', 'Your rival offers a draw', 'End the game as a draw?', 'Accept draw', function () {
         hidePanel(); sendToHost({ k: 'draw-ok' });
@@ -619,8 +669,9 @@
     stateSeq = 0; appliedSeq = 0; waitingShown = false;
     lastPeerSeen = performance.now(); lastPeerBeat = 0; beatTimer = 0;
     store('mode', 2);
+    pingRtt = null; updatePing();
     startEl.classList.add('hidden');
-    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    stageEl.classList.remove('hidden'); hudModeEl.classList.remove('hidden'); scoreEl.classList.remove('hidden');
     hidePanel();
     resetGame(0);                     // host is coral in the first game
     resultEl.textContent = '';
@@ -646,12 +697,17 @@
     });
     r.on('player-left', function () { leftAlone('Your rival left the game.'); });
     r.on('closed', function (ev) { if (ev && ev.reason !== 'left') leftAlone('The game was closed.'); });
+    pingProbe();
+    if (pingTimer) clearInterval(pingTimer);
+    pingTimer = setInterval(pingProbe, 2000);
   }
   function leftAlone(text) {
     if (!playing || mode !== 'online') return;
     showPanel('Online', text, text, 'Main menu', openMenu, 'Main menu', openMenu, 'left');
   }
   function leaveOnline() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    pingRtt = null; updatePing();
     if (room) { var r = room; room = null; try { r.leave(); } catch (e) {} }
   }
 
@@ -677,7 +733,7 @@
     mode = m; playing = true; paused = false;
     store('mode', m === 'cpu' ? 0 : 1);
     startEl.classList.add('hidden');
-    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    stageEl.classList.remove('hidden'); hudModeEl.classList.remove('hidden'); scoreEl.classList.remove('hidden');
     hidePanel();
     resetGame(coralSlot);
     resultEl.textContent = '';
@@ -688,7 +744,7 @@
     leaveOnline();
     playing = false; paused = false; timers = [];
     hidePanel();
-    stageEl.classList.add('hidden'); hudEl.classList.add('hidden');
+    stageEl.classList.add('hidden'); hudModeEl.classList.add('hidden'); scoreEl.classList.add('hidden'); updatePing();
     startEl.classList.remove('hidden');
     updateRecord();
   }
@@ -719,6 +775,7 @@
   resignBtn.addEventListener('click', function (e) { e.currentTarget.blur(); resign(); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
+      if (e.key === 'Escape' && fsElement()) return; // Esc leaves fullscreen, no pause
       if (panelOpen && panelKind === 'pause') { hidePanel(); e.preventDefault(); return; }
       if (playing && !panelOpen) { pauseGame(); e.preventDefault(); }
       return;
@@ -767,6 +824,31 @@
     window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Checkers', onReady: startOnline, onCancel: openMenu });
   });
   document.getElementById('btn-pause').addEventListener('click', function (e) { e.currentTarget.blur(); pauseGame(); });
+  // fullscreen: red button inside the game, menu included.
+  // iPhone Safari has no element fullscreen: the button stays hidden.
+  // If the request is refused (iframe without allowfullscreen) it hides.
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function fsSupported() {
+    var el = document.documentElement;
+    return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+              (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+  function syncFs() { btnFs.setAttribute('aria-label', fsElement() ? 'Exit fullscreen' : 'Enter fullscreen'); }
+  if (!fsSupported()) btnFs.classList.add('hidden');
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+  btnFs.addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    try {
+      var pr;
+      if (fsElement()) pr = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else {
+        var el = document.documentElement;
+        pr = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      }
+      if (pr && pr.catch) pr.catch(function () { btnFs.classList.add('hidden'); });
+    } catch (err) { btnFs.classList.add('hidden'); }
+  });
   var soundBtn = document.getElementById('btn-sound');
   function syncSound() { soundBtn.setAttribute('aria-pressed', String(!muted)); soundBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on'); }
   soundBtn.addEventListener('click', function (e) { e.currentTarget.blur(); muted = !muted; store('muted', muted); syncSound(); if (!muted) sClick(); });

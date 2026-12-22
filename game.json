@@ -1,9 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Checkers",
-  "description": "Coral against teal on a warm wooden board: jump and capture your opponent's pieces, crown kings and win at classic Checkers against the computer, a friend on the same device or a rival online. Free in your browser.",
-  "about": "Checkers is the classic board game of jumps and captures on an 8×8 wooden board, coral discs with a round dot against teal discs with a square badge, so the two sides differ by shape as well as colour. Each player starts with twelve pieces on the dark squares. Pieces move diagonally forward one square at a time, and you capture an enemy piece by jumping over it into the empty square behind. Several jumps can be chained in one turn, and capturing is mandatory whenever possible — the scoreboard at the top centre counts the pieces left on each side, shows whose move it is and calls out “Capture!” when a jump is forced.\n\nReach the opposite side of the board and your piece is crowned king, marked with a gold star: kings can move and capture both forwards and backwards, which makes them powerful in the endgame. Captured discs collect in the trays beside the board. Play against the computer at Easy, Medium or Hard as coral or teal, share the device with a friend, or play online with a code or a quick match; online, a small ping readout sits at the bottom left. Legal moves are highlighted when you tap a piece, undo and hint buttons help you learn, and the red button at the top right switches fullscreen on and off from inside the game, in the menu too.\n\nYour wins, losses and draws against the computer are saved for each difficulty.",
-  "howToPlay": "Tap or click one of your pieces, then tap a highlighted square to move it diagonally. Jump over an opponent's piece to capture it; if a capture is available you must take it, and you keep jumping while you can. A piece that reaches the far row becomes a king with a gold star. You win when your opponent has no pieces or no legal moves left; 80 half-moves without a capture is a draw. The big scoreboard at the top centre shows the pieces left and whose move it is.",
+  "seoTitle": "Checkers: Free 2 Player Draughts Game Online",
+  "description": "Checkers free online: jump, capture and crown kings on an 8×8 board against the computer, a friend on one device or an online rival.",
+  "about": "Checkers is the classic board game of jumps and captures on an 8×8 wooden board, coral discs with a round dot against teal discs with a square badge, so the two sides differ by shape as well as colour. Each player starts with twelve pieces on the dark squares. Pieces move diagonally forward one square at a time, and you capture an enemy piece by jumping over it into the empty square behind. Several jumps can be chained in one turn, and capturing is mandatory whenever possible — the scoreboard at the top centre counts the pieces left on each side, shows whose move it is and calls out “Capture!” when a jump is forced.\n\nReach the opposite side of the board and your piece is crowned king, marked with a gold star: kings can move and capture both forwards and backwards, which makes them powerful in the endgame. Captured discs collect in the trays beside the board. Play against the computer at Easy, Medium or Hard as coral or teal, share the device with a friend, or play online with a code or a quick match. Legal moves are highlighted when you tap a piece, and undo and hint buttons help you learn.\n\nYour wins, losses and draws against the computer are saved for each difficulty.",
+  "howToPlay": "Checkers is a classic board game on an 8×8 board where you win by capturing or blocking all of your opponent's pieces. Each side starts with twelve pieces on the dark squares. Tap or click a piece, then tap a highlighted square to move it diagonally forward one square. Jump over an opposing piece into the empty square behind to capture it. Captures are mandatory, and you keep jumping while you can.\n\nA piece that reaches the far row becomes a king with a gold star and can move and capture both forwards and backwards. You win when your opponent has no pieces or legal moves left, while 80 half-moves without a capture is a draw. Play the computer on Easy, Medium or Hard, share one device, or play a friend online.",
   "controls": [
     {
       "input": "Tap / Click piece, then square",
@@ -39,18 +40,20 @@
     "Move pieces in pairs: a supported piece cannot be jumped.",
     "Use mandatory captures to lure your opponent into a double jump for you.",
     "In the endgame, use your kings together to trap single enemy pieces.",
-    "Watch the scoreboard: when it says “Capture!” a jump is forced, for you and for your opponent.",
-    "Online, the small ping at the bottom left shows how fast your connection is.",
-    "On a phone, tap the red button top right for fullscreen; tap it again to come back out."
+    "Watch the scoreboard: when it says “Capture!” a jump is forced, for you and for your opponent."
   ],
   "faq": [
+    {
+      "question": "How do you play Checkers?",
+      "answer": "Take turns moving your discs diagonally on the dark squares. Jump enemy pieces whenever you can, reach the far row to crown a king, and aim to leave your opponent without pieces or legal moves."
+    },
     {
       "question": "Is Checkers free to play?",
       "answer": "Yes. Checkers is free and runs in your browser, with no download or account."
     },
     {
       "question": "Can I play Checkers on a phone or tablet?",
-      "answer": "Yes. Tap a piece and then the square you want to move to — no extra buttons. The board, scoreboard and controls fit both portrait and landscape screens, and the red button at the top right gives you fullscreen."
+      "answer": "Yes. Tap a piece and then the square you want to move to, with no extra buttons. The board, scoreboard and controls fit both portrait and landscape screens."
     },
     {
       "question": "Which rules does this game use?",
@@ -58,7 +61,7 @@
     },
     {
       "question": "Can I play Checkers online against a friend?",
-      "answer": "Yes. Choose Online to create a game and share the code, join with a friend's code, or find a quick match. Colours swap for the rematch, and a small ping readout at the bottom left shows your connection speed."
+      "answer": "Yes. Choose Online to create a game and share the code, join with a friend's code, or find a quick match. Colours swap for the rematch."
     },
     {
       "question": "Can two people play on the same device?",
